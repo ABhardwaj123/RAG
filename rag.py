@@ -1,0 +1,249 @@
+import re
+#sentence_transformers is used to convert text into numerical embeddings
+from sentence_transformers import SentenceTransformer
+import chromadb
+#bm25 is a keyword-based document retreival algo
+from rank_bm25 import BM25Okapi
+
+DOC_PATH = "text.txt" 
+
+#pretrained sentence transformer. helps in finding semantic similarity
+model = SentenceTransformer("all-MiniLM-L6-v2")
+client = chromadb.Client()   # in-memory vector DB
+
+
+#cleaning data
+def normalise(text):
+    text = text.replace("\r\n", "\n")          # Windows line endings is converted to plain \n
+    paragraphs = re.split(r"\n\s*\n", text)    # checks for blank lines between paragraphs
+
+    cleaned = []
+    for p in paragraphs:
+        p = " ".join(p.split())                # collapse all whitespace inside a paragraph
+        if p:                                  # skip empty paragraphs
+            cleaned.append(p)
+    return "\n\n".join(cleaned)                # exactly one blank line between paragraphs
+
+
+# chunking 
+def chunk_fixed(text, size=200, overlap=40):
+    if overlap >= size:
+        raise ValueError("overlap must be smaller than size")
+
+    #for each word its starting position and its ending position
+    words = list(re.finditer(r"\S+", text))    # every word, with its position in the text
+    step = size - overlap                      # how far the window moves each time
+    chunks = []
+
+    for i in range(0, len(words), step):
+        window = words[i:i + size]             # up to `size` words
+        start = window[0].start()              # char position where the first word begins
+        end = window[-1].end()                 # char position where the last word ends
+        chunks.append({"text": text[start:end], "start": start, "end": end})
+
+        if i + size >= len(words):             # this window reached the end of the text
+            break                              # stop, so we don't make a tiny leftover chunk
+
+    return chunks
+
+
+def split_sentences(text):
+    spans = []
+    start = 0
+
+    #(?<=...) is positive lookbehind
+    #\s+ is one or more whitespace characters
+
+    for m in re.finditer(r"(?<=[.!?])\s+", text):
+        spans.append((start, m.start()))       # sentence runs from start to where the gap begins
+        start = m.end()                        # next sentence begins after the gap
+    if start < len(text):                      # the final sentence has no gap after it
+        spans.append((start, len(text)))
+    return spans
+
+
+#by default 5 sentences per chunk and 1 sentence overlap
+def chunk_sentences(text, n=5, overlap=1):
+
+    #trying to preserve sentence-level context
+    spans = split_sentences(text)
+    step = n - overlap
+    chunks = []
+    for i in range(0, len(spans), step):
+        group = spans[i:i + n]
+        start = group[0][0]
+        end = group[-1][1]
+        chunks.append({"text": text[start:end], "start": start, "end": end})
+        if i + n >= len(spans):
+            break
+    return chunks
+
+
+def split_paragraphs(text):
+    spans = []
+    start = 0
+    for m in re.finditer(r"\n\n", text):       # normalise() guarantees paragraphs are split by exactly this
+        spans.append((start, m.start()))
+        start = m.end()
+    if start < len(text):                      # the last paragraph has no gap after it
+        spans.append((start, len(text)))
+    return spans
+
+
+def chunk_paragraphs(text, min_words=60):
+    spans = split_paragraphs(text)
+    chunks = []
+    group_start = None                         # where the current group of paragraphs begins
+    group_end = None
+
+    for start, end in spans:
+        if group_start is None:                # first paragraph of a new group
+            group_start = start
+        group_end = end                        # the group always ends at the latest paragraph
+
+        #accumulated group should have atleast 60 words
+        if len(text[group_start:group_end].split()) >= min_words:
+            chunks.append({"text": text[group_start:group_end], "start": group_start, "end": group_end})
+            group_start = None                 # next paragraph begins a fresh group
+
+
+    if group_start is not None:                # leftover paragraphs that never reached min_words
+        chunks.append({"text": text[group_start:group_end], "start": group_start, "end": group_end})
+
+    return chunks
+
+
+#vector index and dense search -> converting chunks into embeddings and storing them
+
+def build_index(chunks, name):
+    #creating a collection/table
+    collection = client.get_or_create_collection(name)
+
+    #getting only the text , not the start and end points
+    texts = [c["text"] for c in chunks]
+
+    #.tolist() converts numpy array to python lists
+    vectors = model.encode(texts).tolist()     # one 384-number vector per chunk
+    
+    collection.add(
+        ids=[str(i) for i in range(len(chunks))],
+        documents=texts,
+        embeddings=vectors,
+        metadatas=[{"start": c["start"], "end": c["end"]} for c in chunks],
+    )
+
+    return collection
+
+
+
+#semantic retreival
+
+#question is user's query
+def dense_search(collection, question, k=5):
+
+    #making embedding of questions
+    q_vector = model.encode([question]).tolist()
+
+    #getting top k semantically similar answers
+    result = collection.query(query_embeddings=q_vector, n_results=k)
+
+    hits = []
+    #we are accessing using 0 as we are accessing only the first list
+    for i in range(len(result["ids"][0])):
+        hits.append({
+            "text": result["documents"][0][i],
+            "start": result["metadatas"][0][i]["start"],
+            "end": result["metadatas"][0][i]["end"],
+
+            #smaller distances means closer vectors
+            "distance": result["distances"][0][i],
+        })
+    return hits
+
+def tokenize(text):
+    #text is seperated into only lowercase words
+    return re.findall(r"[a-z0-9]+", text.lower()) 
+
+
+def build_bm25(chunks):
+
+    #each chunk is converted into individual words/tokens
+    tokenized = [tokenize(c["text"]) for c in chunks]   
+
+    #we are returning BM25 index and original chunks because BM25 needs tokenised text to calculate relevance but for getting results , we want original text and metadata
+    return {"bm25": BM25Okapi(tokenized), "chunks": chunks}
+
+
+def bm25_search(index, question, k=5):
+    #we tokensize user's question and calculate its BM25 relevance score against every chunk in index
+    #index["bm25"] contains our BM25 index
+    #tokenize(question) tokenizes the user's question
+    #get_scores() comapres the query tokens against every chunk
+    scores = index["bm25"].get_scores(tokenize(question))   
+
+    #getting the top K most relevant chunks
+    ranked = sorted(range(len(scores)), key=lambda i: scores[i], reverse=True)[:k]
+
+    hits = []
+
+    for i in ranked:
+        c = index["chunks"][i]
+        hits.append({"text": c["text"], "start": c["start"], "end": c["end"], "score": float(scores[i])})
+    return hits
+
+
+#combining dense and sparse retreival
+def hybrid_search(collection, bm25_index, question, k=5, pool=20, rrf_k=60):
+    #20 results from each as both have their own strengths 
+    
+    #dense search retreives semantically relevant chunks
+    dense_hits = dense_search(collection, question, k=pool)
+
+    #bm25 retreives keyword-relevant chunks    
+    bm25_hits = bm25_search(bm25_index, question, k=pool)      
+
+    fused = {}                                    # (start, end) -> chunk with its combined score
+
+    #first iterating over dense_hits then bm25 hits
+    for hits in [dense_hits, bm25_hits]:
+        for rank, hit in enumerate(hits):         # rank 0 is the best hit in that list
+            key = (hit["start"], hit["end"])      # position identifies the chunk in both lists
+
+            #each chunk has only one entry in combined results
+            if key not in fused:
+                fused[key] = {"text": hit["text"], "start": hit["start"], "end": hit["end"], "score": 0.0}
+
+            #reciprocal rank fusion(RRF) combines ranks without directly comparing orignal scores
+            fused[key]["score"] += 1 / (rrf_k + rank + 1)   
+
+    #sorting chunks by combined RRF scores
+    ranked = sorted(fused.values(), key=lambda h: h["score"], reverse=True)
+    return ranked[:k]
+
+
+
+#main
+if __name__ == "__main__":
+    text = normalise(open(DOC_PATH, encoding="utf-8").read())
+    print(len(text.split()), "words")
+
+    fixed = chunk_fixed(text)
+    sentence = chunk_sentences(text)
+    print(len(fixed), "fixed chunks,", len(sentence), "sentence chunks")
+
+    # same document indexed two ways, in two separate collections
+    fixed_index = build_index(fixed, "fixed")
+    sentence_index = build_index(sentence, "sentence")
+
+    for name, index in [("fixed", fixed_index), ("sentence", sentence_index)]:
+        hits = dense_search(index, "How does cloud computing help businesses?", k=3)
+        print(name, "->", len(hits), "hits, first starts at", hits[0]["start"])
+
+    paragraph = chunk_paragraphs(text)
+    sizes = [len(c["text"].split()) for c in paragraph]
+    print(len(paragraph), "paragraph chunks, words per chunk: min", min(sizes), "max", max(sizes))
+    paragraph_index = build_index(paragraph, "paragraph")
+
+    bm25_index = build_bm25(fixed)
+    hits = bm25_search(bm25_index, "How does cloud computing help businesses?", k=3)
+    print("bm25 ->", len(hits), "hits, scores", [round(h["score"], 2) for h in hits])
