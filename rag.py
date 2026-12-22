@@ -1,14 +1,25 @@
 import re
 #sentence_transformers is used to convert text into numerical embeddings
-from sentence_transformers import SentenceTransformer
+from sentence_transformers import SentenceTransformer , CrossEncoder
 import chromadb
 #bm25 is a keyword-based document retreival algo
 from rank_bm25 import BM25Okapi
 
-DOC_PATH = "text.txt" 
+import os
+from dotenv import load_dotenv
+from google import genai
+from google.genai import types
+
+load_dotenv()
+
+DOC_PATH = "./data/text.txt" 
 
 #pretrained sentence transformer. helps in finding semantic similarity
 model = SentenceTransformer("all-MiniLM-L6-v2")
+
+# cross-encoder: reads the question and a chunk together and gives one relevance score
+reranker = CrossEncoder("cross-encoder/ms-marco-MiniLM-L-6-v2")
+
 client = chromadb.Client()   # in-memory vector DB
 
 
@@ -145,7 +156,7 @@ def dense_search(collection, question, k=5):
     q_vector = model.encode([question]).tolist()
 
     #getting top k semantically similar answers
-    result = collection.query(query_embeddings=q_vector, n_results=k)
+    result = collection.query(query_embeddings=q_vector, n_results=min(k , collection.count()))
 
     hits = []
     #we are accessing using 0 as we are accessing only the first list
@@ -222,28 +233,115 @@ def hybrid_search(collection, bm25_index, question, k=5, pool=20, rrf_k=60):
 
 
 
+
+#re-ranker - re-orders list of candidates using a cross-encoder
+def rerank(question , hits , k=5):
+
+    #one (question , chunk) pair as a candidates
+    pairs = [(question , h["text"]) for h in hits]
+
+    #reranker assigns scores by keeping the question and chunk side by side
+    scores = reranker.predict(pairs)
+
+    #cop each hit and add its rerank score
+    rescored = [dict(h , rerank_score=float(s)) for h , s in zip(hits , scores)]
+
+    #sorting according to scores in descending order
+    rescored.sort(key=lambda h: h["rerank_score"], reverse=True)
+    return rescored[:k]
+
+
+
+
+
+def generate_answer(question , chunks):
+
+    api_key = os.environ.get("GEMINI_API_KEY")
+
+    if not api_key:
+        raise RuntimeError("GEMINI_API_KEY not found. Check your .env file.")
+
+    gemini = genai.Client(api_key=api_key)
+    model_name = os.environ.get("GEMINI_MODEL" , "gemini-3.5-flash")
+
+    context = "\n\n".join(f"[{i+1}] {c['text']}" for i , c in enumerate(chunks))
+
+    prompt = (
+        "Answer the question using ONLY the context below."
+        "If the answer is not in the context, reply exactly: Not found in the document.\n\n"
+        f"Context:\n{context}\n\n"
+        f"Question: {question}\n"
+        "Answer:"
+    )
+
+    response = gemini.models.generate_content(
+        model=model_name,
+        contents=prompt,
+        config=types.GenerateContentConfig(temperature=0.0),
+    )
+
+    return response.text
+
+
+
+def ask(question , collection , bm25_index , use_rerank=True , k=3):
+    
+    candidates = hybrid_search(collection , bm25_index , question , k=20)
+
+    if use_rerank:
+        chunks = rerank(question , candidates , k=k)
+    else:
+        chunks = candidates[:k]
+
+    answer = generate_answer(question , chunks)
+    return {"answer": answer, "chunks": chunks}
+
+
+
+
 #main
 if __name__ == "__main__":
     text = normalise(open(DOC_PATH, encoding="utf-8").read())
-    print(len(text.split()), "words")
+    print(len(text.split()), "words\n")
 
-    fixed = chunk_fixed(text)
-    sentence = chunk_sentences(text)
-    print(len(fixed), "fixed chunks,", len(sentence), "sentence chunks")
+    # 1. the three chunkers
+    chunkers = {
+        "fixed": chunk_fixed(text),
+        "sentence": chunk_sentences(text),
+        "paragraph": chunk_paragraphs(text),
+    }
+    for name, chunks in chunkers.items():
+        sizes = [len(c["text"].split()) for c in chunks]
+        print(f"{name}: {len(chunks)} chunks, words per chunk min {min(sizes)} max {max(sizes)}")
 
-    # same document indexed two ways, in two separate collections
-    fixed_index = build_index(fixed, "fixed")
-    sentence_index = build_index(sentence, "sentence")
+    # 2. one dense index and one BM25 index per chunker
+    dense_indexes = {}
+    bm25_indexes = {}
+    for name, chunks in chunkers.items():
+        dense_indexes[name] = build_index(chunks, name)
+        bm25_indexes[name] = build_bm25(chunks)
 
-    for name, index in [("fixed", fixed_index), ("sentence", sentence_index)]:
-        hits = dense_search(index, "How does cloud computing help businesses?", k=3)
-        print(name, "->", len(hits), "hits, first starts at", hits[0]["start"])
+    # 3. every retriever on every chunker (checks the code runs, not the quality)
+    q = "How does cloud computing help businesses?"
+    print()
+    for name in chunkers:
+        d = dense_search(dense_indexes[name], q, k=3)
+        b = bm25_search(bm25_indexes[name], q, k=3)
+        h = hybrid_search(dense_indexes[name], bm25_indexes[name], q, k=3)
+        candidates = hybrid_search(dense_indexes[name], bm25_indexes[name], q, k=10)
+        r = rerank(q, candidates, k=3)
+        print(f"{name}: dense {len(d)}, bm25 {len(b)}, hybrid {len(h)}, rerank {len(r)} hits")
+        print("   hybrid scores", [round(x["score"], 4) for x in h])
+        print("   rerank scores", [round(x["rerank_score"], 2) for x in r])
 
-    paragraph = chunk_paragraphs(text)
-    sizes = [len(c["text"].split()) for c in paragraph]
-    print(len(paragraph), "paragraph chunks, words per chunk: min", min(sizes), "max", max(sizes))
-    paragraph_index = build_index(paragraph, "paragraph")
-
-    bm25_index = build_bm25(fixed)
-    hits = bm25_search(bm25_index, "How does cloud computing help businesses?", k=3)
-    print("bm25 ->", len(hits), "hits, scores", [round(h["score"], 2) for h in hits])
+    # 4. the answer step: one question in the document, one that is not
+    print()
+    for question in ["How does cloud computing help businesses?", "Who won the 2018 football world cup?"]:
+        print("Q:", question)
+        try:
+            result = ask(question, dense_indexes["fixed"], bm25_indexes["fixed"])
+            print("A:", result["answer"])
+            print("   used", len(result["chunks"]), "chunks")
+        except Exception as e:
+            # prints the error instead of a long traceback, so it is easy to paste here
+            print("   ERROR:", type(e).__name__, str(e)[:300])
