@@ -10,9 +10,14 @@ from dotenv import load_dotenv
 from google import genai
 from google.genai import types
 
+import time
+
+#helps in generating unique identifier
+import uuid
+
 load_dotenv()
 
-DOC_PATH = "./data/text.txt" 
+DOC_PATH = "./text.txt" 
 
 #pretrained sentence transformer. helps in finding semantic similarity
 model = SentenceTransformer("all-MiniLM-L6-v2")
@@ -38,6 +43,8 @@ def normalise(text):
 
 # chunking 
 def chunk_fixed(text, size=200, overlap=40):
+
+    #overlap chunking to prevent loss of info at chunk boundaries
     if overlap >= size:
         raise ValueError("overlap must be smaller than size")
 
@@ -127,8 +134,7 @@ def chunk_paragraphs(text, min_words=60):
 #vector index and dense search -> converting chunks into embeddings and storing them
 
 def build_index(chunks, name):
-    #creating a collection/table
-    collection = client.get_or_create_collection(name)
+    collection = client.create_collection(name)
 
     #getting only the text , not the start and end points
     texts = [c["text"] for c in chunks]
@@ -253,34 +259,44 @@ def rerank(question , hits , k=5):
 
 
 
-
-def generate_answer(question , chunks):
-
+#tries gives you maximum number of API requests
+def generate_answer(question , chunks , tries=4):
     api_key = os.environ.get("GEMINI_API_KEY")
-
     if not api_key:
         raise RuntimeError("GEMINI_API_KEY not found. Check your .env file.")
 
+    #creating a GEMINI client
     gemini = genai.Client(api_key=api_key)
-    model_name = os.environ.get("GEMINI_MODEL" , "gemini-3.5-flash")
+    model_name = os.environ.get("GEMINI_MODEL", "gemini-2.5-flash")
 
-    context = "\n\n".join(f"[{i+1}] {c['text']}" for i , c in enumerate(chunks))
-
+    context = "\n\n".join(f"[{i + 1}] {c['text']}" for i, c in enumerate(chunks))
     prompt = (
-        "Answer the question using ONLY the context below."
+        "Answer the question using ONLY the context below. "
         "If the answer is not in the context, reply exactly: Not found in the document.\n\n"
         f"Context:\n{context}\n\n"
         f"Question: {question}\n"
         "Answer:"
     )
 
-    response = gemini.models.generate_content(
-        model=model_name,
-        contents=prompt,
-        config=types.GenerateContentConfig(temperature=0.0),
-    )
+    for attempt in range(tries):
+        try:
+            response = gemini.models.generate_content(
+                model=model_name,
+                contents=prompt,
 
-    return response.text
+                #temp=0 asks for predictable output
+                config=types.GenerateContentConfig(temperature=0.0),
+            )
+            return response.text
+        except Exception as e:
+            # only temporary errors are worth retrying: server busy (503) or rate limit (429)
+            temporary = any(code in str(e) for code in ["503", "429", "UNAVAILABLE", "RESOURCE_EXHAUSTED"])
+            if not temporary or attempt == tries - 1:
+                raise
+
+            #exponential backoff
+            time.sleep(3 * 2 ** attempt) 
+
 
 
 
@@ -297,6 +313,31 @@ def ask(question , collection , bm25_index , use_rerank=True , k=3):
     return {"answer": answer, "chunks": chunks}
 
 
+CONFIGS = {
+    #chunking fxn with configuration parameters
+    "fixed60":  (chunk_fixed, {"size": 60, "overlap": 12}),
+    "fixed100": (chunk_fixed, {"size": 100, "overlap": 20}),
+    "fixed200": (chunk_fixed, {"size": 200, "overlap": 40}),
+    "sent3":    (chunk_sentences, {"n": 3, "overlap": 1}),
+    "sent5":    (chunk_sentences, {"n": 5, "overlap": 1}),
+    "sent10":   (chunk_sentences, {"n": 10, "overlap": 2}),
+    "para40":   (chunk_paragraphs, {"min_words": 40}),
+    "para60":   (chunk_paragraphs, {"min_words": 60}),
+    "para120":  (chunk_paragraphs, {"min_words": 120}),
+}
+
+
+
+def build_pipeline(raw_text , config="sent5"):
+    #chunker stores the function and kwargs gets the argument for the chunking strategy
+    chunker , kwargs = CONFIGS[config]
+    text = normalise(raw_text)
+
+    #**kwargs turns {"size": 60, ...} into size=60, ...
+    chunks = chunker(text , **kwargs)
+
+    return {"text": text, "chunks": chunks,
+            "index": build_index(chunks, config), "bm25": build_bm25(chunks)}
 
 
 #main
@@ -336,7 +377,7 @@ if __name__ == "__main__":
 
     # 4. the answer step: one question in the document, one that is not
     print()
-    for question in ["How does cloud computing help businesses?", "Who won the 2018 football world cup?"]:
+    for question in ["What is the default page size in PostgreSQL?", "Who won the 2018 football world cup?"]:
         print("Q:", question)
         try:
             result = ask(question, dense_indexes["fixed"], bm25_indexes["fixed"])
