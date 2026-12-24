@@ -134,10 +134,11 @@ def chunk_paragraphs(text, min_words=60):
 #vector index and dense search -> converting chunks into embeddings and storing them
 
 def build_index(chunks, name):
-    collection = client.create_collection(name)
+    #creating a seperate and unique collection for each upload
+    collection = client.create_collection(name + "_" + uuid.uuid4().hex[:6])
 
     #getting only the text , not the start and end points
-    texts = [c["text"] for c in chunks]
+    texts = [chunk["text"] for chunk in chunks]
 
     #.tolist() converts numpy array to python lists
     vectors = model.encode(texts).tolist()     # one 384-number vector per chunk
@@ -162,10 +163,10 @@ def dense_search(collection, question, k=5):
     q_vector = model.encode([question]).tolist()
 
     #getting top k semantically similar answers
-    result = collection.query(query_embeddings=q_vector, n_results=min(k , collection.count()))
+    result = collection.query(query_embeddings=q_vector, n_results=min(k , collection.count()) , include=["documents", "metadatas", "distances"],)
 
     hits = []
-    #we are accessing using 0 as we are accessing only the first list
+    #we are accessing using 0 as we are accessing only the first list/first output
     for i in range(len(result["ids"][0])):
         hits.append({
             "text": result["documents"][0][i],
@@ -205,7 +206,7 @@ def bm25_search(index, question, k=5):
 
     for i in ranked:
         c = index["chunks"][i]
-        hits.append({"text": c["text"], "start": c["start"], "end": c["end"], "score": float(scores[i])})
+        hits.append({"chunk_id": str(i) , "text": c["text"], "start": c["start"], "end": c["end"], "score": float(scores[i])})
     return hits
 
 
@@ -228,7 +229,7 @@ def hybrid_search(collection, bm25_index, question, k=5, pool=20, rrf_k=60):
 
             #each chunk has only one entry in combined results
             if key not in fused:
-                fused[key] = {"text": hit["text"], "start": hit["start"], "end": hit["end"], "score": 0.0}
+                fused[key] = {"chunk_id": hit.get("chunk_id") , "text": hit["text"], "start": hit["start"], "end": hit["end"], "score": 0.0}
 
             #reciprocal rank fusion(RRF) combines ranks without directly comparing orignal scores
             fused[key]["score"] += 1 / (rrf_k + rank + 1)   
@@ -259,7 +260,7 @@ def rerank(question , hits , k=5):
 
 
 
-#tries gives you maximum number of API requests
+#tries gives you maximum number of attempts for one answer
 def generate_answer(question , chunks , tries=4):
     api_key = os.environ.get("GEMINI_API_KEY")
     if not api_key:
@@ -271,11 +272,19 @@ def generate_answer(question , chunks , tries=4):
 
     context = "\n\n".join(f"[{i + 1}] {c['text']}" for i, c in enumerate(chunks))
     prompt = (
-        "Answer the question using ONLY the context below. "
-        "If the answer is not in the context, reply exactly: Not found in the document.\n\n"
-        f"Context:\n{context}\n\n"
-        f"Question: {question}\n"
-        "Answer:"
+        "You are a question-answering assistant for a supplied document.\n"
+        "Use ONLY the context below. Do not use outside knowledge.\n"
+        "If the context does not contain enough information, reply exactly:\n"
+        "Not found in the document.\n\n"
+        "CITATION RULES:\n"
+        "- Cite every factual claim using the context identifier, e.g. [1].\n"
+        "- Use only identifiers that appear in the supplied context.\n"
+        "- Put citations immediately after the claim they support.\n"
+        "- Do not invent sources or citation identifiers.\n"
+        "- If multiple chunks support the answer, cite each relevant chunk.\n\n"
+        f"CONTEXT:\n{context}\n\n"
+        f"QUESTION: {question}\n"
+        "ANSWER:"
     )
 
     for attempt in range(tries):
@@ -298,7 +307,14 @@ def generate_answer(question , chunks , tries=4):
             time.sleep(3 * 2 ** attempt) 
 
 
+def extract_citation_ids(answer):
+    #this finds number inside brackets which are citation ids
+    found = re.findall(r"\[(\d+)\]", answer or "")
+    #storing all the unique citation ids
+    return list(dict.fromkeys(int(value) for value in found))
 
+
+ABSTENTION_TEXT = "Not found in the document."
 
 def ask(question , collection , bm25_index , use_rerank=True , k=3):
     
@@ -310,7 +326,39 @@ def ask(question , collection , bm25_index , use_rerank=True , k=3):
         chunks = candidates[:k]
 
     answer = generate_answer(question , chunks)
-    return {"answer": answer, "chunks": chunks}
+    citation_ids = extract_citation_ids(answer)
+    abstained = answer.strip().lower() == ABSTENTION_TEXT.lower()
+
+    # citation numbers refer to positions in the context sent to Gemini/chunk number
+    valid_ids = set(range(1, len(chunks) + 1))
+
+    #citation ids can be only from 1 to len(chunks). rest is invalid
+    citations_valid = (
+        not citation_ids if abstained
+        else bool(citation_ids) and all(cid in valid_ids for cid in citation_ids)
+    )
+
+    citations = []
+    for citation_id in citation_ids:
+        if citation_id not in valid_ids:
+            continue
+
+        #converting to python index
+        chunk = chunks[citation_id - 1]
+        citations.append({
+            "citation_id": citation_id,
+            "text": chunk["text"],
+            "start": chunk["start"],
+            "end": chunk["end"],
+        })
+
+    return {
+        "answer": answer,
+        "chunks": chunks,
+        "citations": citations,
+        "citation_ids": citation_ids,
+        "citations_valid": citations_valid
+    }
 
 
 CONFIGS = {
@@ -342,47 +390,11 @@ def build_pipeline(raw_text , config="sent5"):
 
 #main
 if __name__ == "__main__":
-    text = normalise(open(DOC_PATH, encoding="utf-8").read())
-    print(len(text.split()), "words\n")
+    pipe = build_pipeline(open(DOC_PATH, encoding="utf-8").read(), "sent5")
+    print(len(pipe["chunks"]), "chunks")
 
-    # 1. the three chunkers
-    chunkers = {
-        "fixed": chunk_fixed(text),
-        "sentence": chunk_sentences(text),
-        "paragraph": chunk_paragraphs(text),
-    }
-    for name, chunks in chunkers.items():
-        sizes = [len(c["text"].split()) for c in chunks]
-        print(f"{name}: {len(chunks)} chunks, words per chunk min {min(sizes)} max {max(sizes)}")
-
-    # 2. one dense index and one BM25 index per chunker
-    dense_indexes = {}
-    bm25_indexes = {}
-    for name, chunks in chunkers.items():
-        dense_indexes[name] = build_index(chunks, name)
-        bm25_indexes[name] = build_bm25(chunks)
-
-    # 3. every retriever on every chunker (checks the code runs, not the quality)
-    q = "How does cloud computing help businesses?"
-    print()
-    for name in chunkers:
-        d = dense_search(dense_indexes[name], q, k=3)
-        b = bm25_search(bm25_indexes[name], q, k=3)
-        h = hybrid_search(dense_indexes[name], bm25_indexes[name], q, k=3)
-        candidates = hybrid_search(dense_indexes[name], bm25_indexes[name], q, k=10)
-        r = rerank(q, candidates, k=3)
-        print(f"{name}: dense {len(d)}, bm25 {len(b)}, hybrid {len(h)}, rerank {len(r)} hits")
-        print("   hybrid scores", [round(x["score"], 4) for x in h])
-        print("   rerank scores", [round(x["rerank_score"], 2) for x in r])
-
-    # 4. the answer step: one question in the document, one that is not
-    print()
     for question in ["What is the default page size in PostgreSQL?", "Who won the 2018 football world cup?"]:
+        result = ask(question, pipe["index"], pipe["bm25"])
         print("Q:", question)
-        try:
-            result = ask(question, dense_indexes["fixed"], bm25_indexes["fixed"])
-            print("A:", result["answer"])
-            print("   used", len(result["chunks"]), "chunks")
-        except Exception as e:
-            # prints the error instead of a long traceback, so it is easy to paste here
-            print("   ERROR:", type(e).__name__, str(e)[:300])
+        print("A:", result["answer"])
+        print("Citations:", result["citations"])
