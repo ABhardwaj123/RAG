@@ -1,5 +1,9 @@
 import csv
+
+#read json files
 import json
+
+#access command-line arguments
 import sys
 import time
 from pathlib import Path
@@ -20,11 +24,13 @@ from rag import (
 )
 
 QUESTIONS_PATH = "dbms_rag_eval.json"
+
+#results directory - where results will be stored
 RESULTS_DIR = Path("results")
 
 TOP_K = 5                       # retrieval is scored on the best 5 results
 POOL = 20                       # hybrid candidates handed to the reranker
-GOLD_PASSAGE_COVERAGE = 0.50    # a chunk is relevant if it covers at least this share of the gold passage
+GOLD_PASSAGE_COVERAGE = 0.50    # a chunk is relevant if it covers at least this share of the gold passage/source passage
 API_DELAY_SECONDS = 5           # pause between Gemini calls, to stay under the free tier rate limit
 
 DEFAULT_CONFIG = "sent5"        # chunking setup used by the answer check
@@ -39,7 +45,6 @@ def load_questions(path , text):
     if not isinstance(questions, list) or not questions:
         raise ValueError("Evaluation JSON must contain a non-empty list.")
 
-    required = {"question", "answer", "source_passage"}
     for number, question in enumerate(questions, start=1):
 
         passage = normalise(question["source_passage"])
@@ -57,9 +62,11 @@ def load_questions(path , text):
 
 
 
-
+#hit is a retreived chunk, questions contains the source passage boundaries
 def passage_coverage(hit, question):
     # share of the gold passage that lies inside this chunk
+
+
     overlap = min(hit["end"], question["p_end"]) - max(hit["start"], question["p_start"])
     if overlap <= 0:
         return 0.0
@@ -79,17 +86,22 @@ def first_relevant_rank(hits, question):
 
 
 def retrieval_metrics(ranks):
+    #here total is number of questions evaluated
     total = len(ranks)
-    return {
+    return {    
+        #hit@1 measures the proportion of questions for which the first retreived result was relevant
         "hit@1": sum(rank is not None and rank <= 1 for rank in ranks) / total,
+        #proportion of questions which have at least one relevant chunk within the first three retrieved results
         "hit@3": sum(rank is not None and rank <= 3 for rank in ranks) / total,
         "hit@5": sum(rank is not None and rank <= 5 for rank in ranks) / total,
+
+        #mrr takes into account the exact rank as chunk at rank 1 should be rewarded more than chunk at rank 5
         "mrr": sum(1 / rank for rank in ranks if rank is not None) / total,
     }
 
 
 
-
+#questions are the evaluation questions
 def run_sweep(text , questions , configs):
 
     RESULTS_DIR.mkdir(exist_ok=True)
@@ -105,12 +117,17 @@ def run_sweep(text , questions , configs):
     failures = {}
 
     print(
+        #:14 means reserve 14 character positions and left align text
+        #:>8 means reserve 8 character positions and right align
         f"{'configuration':14}{'retriever':16}{'chunks':>8}{'avg words':>11}"
         f"{'hit@1':>8}{'hit@3':>8}{'hit@5':>8}{'MRR':>8}{'ms/q':>9}"
     )
 
+    #newline="" prevents unwanted blank lines
     with open(output_path, "w", newline="", encoding="utf-8") as file:
+        #creates a csv writer that accepts dictionaries
         writer = csv.DictWriter(file, fieldnames=fieldnames)
+        #writes column names
         writer.writeheader()
 
         for config_name in configs:
@@ -183,4 +200,102 @@ def run_sweep(text , questions , configs):
 
     print(f"\nSaved retrieval results to: {output_path}")
     return failures
+
+
+def check_answers(text, questions, config_name):
+    RESULTS_DIR.mkdir(exist_ok=True)
+    answer_path = RESULTS_DIR / "answer_results.csv"
+    pipeline = build_pipeline(text, config_name)
+    rows = []
+
+    for number, question in enumerate(questions, start=1):
+        row = {
+            "question_no": number,
+            "question": question["question"],
+            "gold_answer": question["answer"],
+            "model_answer": "",
+            "abstained": "",
+            "citation_ids": "",
+            "citations_valid": "",
+            "gold_passage_in_context": "",
+            "citation_covers_gold_passage": "",
+            "cited_text": "",
+            "error": "",
+        }
+
+        try:
+            result = ask(question["question"], pipeline["index"], pipeline["bm25"],
+                         use_rerank=True, k=3)
+            answer = result["answer"].strip()
+            row["model_answer"] = answer
+            row["abstained"] = answer.lower().startswith(ABSTENTION_TEXT.lower().rstrip("."))
+            row["citation_ids"] = ",".join(str(i) for i in result["citation_ids"])
+            row["citations_valid"] = result["citations_valid"]
+            # was the passage that holds the answer among the 3 chunks given to the model?
+            row["gold_passage_in_context"] = any(is_relevant(c, question) for c in result["chunks"])
+            # does at least one chunk the model cited cover that passage?
+            row["citation_covers_gold_passage"] = any(is_relevant(c, question) for c in result["citations"])
+            row["cited_text"] = " || ".join(
+                f"[{c['citation_id']}] chars {c['start']}-{c['end']}: {c['text'][:150]}..."
+                for c in result["citations"]
+            )
+        except Exception as exc:
+            row["error"] = str(exc)[:200]
+
+        rows.append(row)
+        status = f"ERROR: {row['error'][:80]}" if row["error"] else "ok"
+        print(f"Answer {number}/{len(questions)}  {status}")
+        if number < len(questions):
+            time.sleep(API_DELAY_SECONDS)
+
+    with open(answer_path, "w", newline="", encoding="utf-8") as file:
+        writer = csv.DictWriter(file, fieldnames=list(rows[0].keys()))
+        writer.writeheader()
+        writer.writerows(rows)
+
+    done = [r for r in rows if not r["error"]]
+    answered = [r for r in done if not r["abstained"]]
+    print(f"\nChunking setup: {config_name}")
+    print(f"Questions answered without error: {len(done)}/{len(rows)}")
+    print(f"Replied 'Not found in the document': {len(done) - len(answered)}")
+    print(f"Gold passage was in the context given to the model: "
+          f"{sum(r['gold_passage_in_context'] for r in done)}/{len(done)}")
+    print(f"Answers with valid citation numbers: "
+          f"{sum(r['citations_valid'] for r in answered)}/{len(answered)}")
+    print(f"Answers whose citations cover the gold passage: "
+          f"{sum(r['citation_covers_gold_passage'] for r in answered)}/{len(answered)}")
+    print(f"\nSaved to: {answer_path}")
+
+
+
+
+def main():
+    mode = sys.argv[1] if len(sys.argv) > 1 else "sweep"
+
+    with open(DOC_PATH, encoding="utf-8") as file:
+        text = normalise(file.read())
+    questions = load_questions(QUESTIONS_PATH, text)
+    print(f"{len(questions)} questions loaded, all gold passages found.")
+    print(f"A chunk counts as relevant if it covers at least {GOLD_PASSAGE_COVERAGE:.0%} of the gold passage.\n")
+
+    if mode == "sweep":
+        configs = sys.argv[2:] or SWEEP_CONFIGS
+        failures = run_sweep(text, questions, configs)
+        print("\nQuestions with no relevant result in the top 5 (question numbers):")
+        for name, numbers in failures.items():
+            if numbers:
+                print(f"  {name:28}{numbers}")
+
+    elif mode == "answers":
+        config_name = sys.argv[2] if len(sys.argv) > 2 else DEFAULT_CONFIG
+        if config_name not in CONFIGS:
+            raise SystemExit(f"Unknown config '{config_name}'. Choose from {list(CONFIGS)}")
+        check_answers(text, questions, config_name)
+
+    else:
+        raise SystemExit("Unknown mode. Use: sweep or answers.")
+
+
+if __name__ == "__main__":
+    main()
 
