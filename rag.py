@@ -296,7 +296,7 @@ def generate_answer(question , chunks , tries=4):
                 #temp=0 asks for predictable output
                 config=types.GenerateContentConfig(temperature=0.0),
             )
-            return response.text
+            return response.text or ""
         except Exception as e:
             # only temporary errors are worth retrying: server busy (503) or rate limit (429)
             temporary = any(code in str(e) for code in ["503", "429", "UNAVAILABLE", "RESOURCE_EXHAUSTED"])
@@ -308,10 +308,13 @@ def generate_answer(question , chunks , tries=4):
 
 
 def extract_citation_ids(answer):
-    #this finds number inside brackets which are citation ids
-    found = re.findall(r"\[(\d+)\]", answer or "")
-    #storing all the unique citation ids
-    return list(dict.fromkeys(int(value) for value in found))
+    ids = []
+    #finds every bracket made of digits, commas and spaces: [3] and also [1, 2]
+    for group in re.findall(r"\[([\d,\s]+)\]", answer or ""):
+        #pulls the individual numbers out of each bracket
+        ids.extend(int(value) for value in re.findall(r"\d+", group))
+    #unique ids, in the order they first appear
+    return list(dict.fromkeys(ids))
 
 
 ABSTENTION_TEXT = "Not found in the document."
@@ -327,7 +330,9 @@ def ask(question , collection , bm25_index , use_rerank=True , k=3):
 
     answer = generate_answer(question , chunks)
     citation_ids = extract_citation_ids(answer)
-    abstained = answer.strip().lower() == ABSTENTION_TEXT.lower()
+
+    #strip removes leading and trailing whitespaces and rstrip removes consecutive full stops at the end
+    abstained = answer.strip().lower().rstrip(".") == ABSTENTION_TEXT.lower().rstrip(".")
 
     # citation numbers refer to positions in the context sent to Gemini/chunk number
     valid_ids = set(range(1, len(chunks) + 1))
@@ -383,6 +388,9 @@ def build_pipeline(raw_text , config="sent5"):
 
     #**kwargs turns {"size": 60, ...} into size=60, ...
     chunks = chunker(text , **kwargs)
+
+    if not chunks:
+        raise ValueError("The document has no readable text.")
 
     return {"text": text, "chunks": chunks,
             "index": build_index(chunks, config), "bm25": build_bm25(chunks)}
