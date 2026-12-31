@@ -1,0 +1,202 @@
+[
+  {
+    "question": "What problems did organisations face when every application maintained its own data files?",
+    "answer": "Data duplication and inconsistent copies, tight coupling between programs and file layouts, costly format changes, and difficulty sharing data, enforcing rules, and supporting concurrent users.",
+    "source_passage": "This file-based approach caused several problems. The same data was often duplicated in many files, which wasted space and led to inconsistencies when one copy was updated and the others were not. Each program also depended on the exact layout of its files, so changing a record format meant rewriting every program that touched it."
+  },
+  {
+    "question": "In what year did ANSI adopt the first SQL standard?",
+    "answer": "1986.",
+    "source_passage": "The American National Standards Institute adopted the first SQL standard in 1986, and the International Organization for Standardization followed in 1987."
+  },
+  {
+    "question": "How can the database's physical storage arrangement be changed without forcing application programs to change?",
+    "answer": "Through physical data independence: changes to physical storage structures such as file organisation or indexes do not require changes to the conceptual schema or application programs.",
+    "source_passage": "Physical data independence means that the storage layout, for example the file organisation or the set of indexes, can change without altering the conceptual schema or the programs that use it."
+  },
+  {
+    "question": "Which architectural level contains the views that expose only relevant portions of a database to particular user groups?",
+    "answer": "The external level.",
+    "source_passage": "The external level consists of views, each of which shows a particular user group only the portion of the data relevant to them."
+  },
+  {
+    "question": "If a column in a query contains unknown values, why might filtering with `price = NULL` fail to return the rows you expect?",
+    "answer": "Comparisons with NULL evaluate to UNKNOWN rather than TRUE or FALSE; use IS NULL to test for missing values.",
+    "source_passage": "Comparisons involving NULL produce a third truth value, unknown, so a condition such as price = NULL is never true. To test for absence a query must use IS NULL."
+  },
+  {
+    "question": "What is the difference between a candidate key and a superkey?",
+    "answer": "A superkey uniquely identifies a row; a candidate key is a minimal superkey with no unnecessary attributes.",
+    "source_passage": "A superkey is any set of attributes that uniquely identifies a row. A candidate key is a minimal superkey, meaning no attribute can be removed without losing uniqueness."
+  },
+  {
+    "question": "How should a many-to-many relationship between students and courses be represented when converting an ER design into relational tables?",
+    "answer": "Create a separate junction/associative table containing foreign keys to both participating tables and any attributes belonging to the relationship.",
+    "source_passage": "A many-to-many relationship needs a separate junction table, sometimes called an associative table, containing foreign keys to both participants and any attributes of the relationship itself."
+  },
+  {
+    "question": "What makes an entity set a weak entity set, and how is such an entity identified?",
+    "answer": "It lacks a complete key of its own and is identified using the strong entity's key together with a partial key.",
+    "source_passage": "A weak entity set has no key of its own and depends on a strong entity for identification. A typical example is the dependents of an employee, who are identified by the employee's key together with a partial key such as the dependent's first name."
+  },
+  {
+    "question": "What kind of dependency does a table violate when a non-key column is determined by another non-key column rather than directly by the key?",
+    "answer": "A transitive dependency; this violates the stated 3NF condition.",
+    "source_passage": "It is in third normal form if, in addition, no non-key attribute depends on another non-key attribute, which removes transitive dependencies."
+  },
+  {
+    "question": "What is the defining condition for Boyce-Codd normal form (BCNF)?",
+    "answer": "For every non-trivial functional dependency, its determinant must be a superkey.",
+    "source_passage": "A table is in BCNF if, for every non-trivial functional dependency, the determinant is a superkey."
+  },
+  {
+    "question": "Why is HAVING used for conditions involving aggregate results instead of WHERE?",
+    "answer": "WHERE filters individual rows before grouping, while HAVING filters groups after GROUP BY, so aggregate conditions belong in HAVING.",
+    "source_passage": "The FROM clause and its joins run first, then WHERE filters individual rows, GROUP BY forms groups, HAVING filters the groups, SELECT computes the output columns, ORDER BY sorts and LIMIT trims the result. This explains why a column alias defined in SELECT cannot be used in WHERE, and why HAVING, not WHERE, is used for conditions on aggregates such as COUNT, SUM, AVG, MIN and MAX."
+  },
+  {
+    "question": "In which year were common table expressions introduced into the SQL standard through the WITH clause?",
+    "answer": "1999.",
+    "source_passage": "Common table expressions, introduced to the standard in 1999 through the WITH clause, give names to intermediate results and make long queries readable, and recursive versions can walk hierarchies such as organisation charts."
+  },
+  {
+    "question": "Why can a multi-column index on `(last_name, first_name)` be ineffective for a query that filters only by `first_name`?",
+    "answer": "Because of the leftmost prefix rule: the index can support filters beginning with its leading column, but not a filter using only the second column.",
+    "source_passage": "Composite indexes cover several columns, and column order matters: an index on last name followed by first name helps queries that filter on last name, or on both, but does not help a query filtering only on first name. This is called the leftmost prefix rule."
+  },
+  {
+    "question": "Which index structure is suitable for equality lookups but cannot support range comparisons or ordering?",
+    "answer": "A hash index.",
+    "source_passage": "Hash indexes map keys to buckets with a hash function and support only equality comparisons, not ranges or ordering."
+  },
+  {
+    "question": "What does the optimiser estimate when it predicts how many rows an intermediate query-processing step will produce?",
+    "answer": "Cardinality: the estimated number of rows produced by a query-plan step.",
+    "source_passage": "The estimated number of rows produced by each step is called its cardinality."
+  },
+  {
+    "question": "When is a hash join generally a good choice, and what resource does it require?",
+    "answer": "It performs well for large unsorted inputs and requires enough memory to build and use the hash table.",
+    "source_passage": "A hash join builds a hash table from the smaller input and probes it with the larger, and it performs well for large unsorted inputs but needs enough memory."
+  },
+  {
+    "question": "What does durability guarantee once a database has acknowledged a successful commit?",
+    "answer": "Committed changes survive crashes and power failures.",
+    "source_passage": "Durability means that once a commit is acknowledged, its effects survive crashes and power failures."
+  },
+  {
+    "question": "Who coined the ACID acronym, and in what year?",
+    "answer": "Theo Haerder and Andreas Reuter coined it in 1983.",
+    "source_passage": "The acronym was coined by Theo Haerder and Andreas Reuter in 1983, building on earlier work by Jim Gray, who described the properties of transactions in the late 1970s."
+  },
+  {
+    "question": "A transaction reads a row, another transaction changes and commits that row, and the first transaction reads it again and sees a different value. What anomaly occurred?",
+    "answer": "A non-repeatable read.",
+    "source_passage": "A non-repeatable read occurs when a transaction reads the same row twice and gets different values because another transaction committed a change in between."
+  },
+  {
+    "question": "Why does snapshot isolation not necessarily guarantee that concurrent transactions behave as if executed one after another?",
+    "answer": "Snapshot isolation can permit write skew: transactions read overlapping data but update different rows, jointly violating a constraint or rule. Therefore it is not equivalent to serialisability.",
+    "source_passage": "Snapshot isolation, which MVCC naturally provides, is not the same as serialisability: it permits an anomaly called write skew, in which two transactions read overlapping data and update different rows in ways that together violate a rule."
+  },
+  {
+    "question": "Why can a database safely postpone writing modified data pages until after a transaction commits?",
+    "answer": "Because the log is flushed first and contains enough information to repair data pages after a crash, so the pages themselves can be written lazily in the background.",
+    "source_passage": "Because the log is written sequentially, flushing it is much cheaper than writing scattered data pages. The data pages themselves can be written lazily in the background, since the log contains enough information to repair them after a crash."
+  },
+  {
+    "question": "In what year was ARIES published, and who led the work described in the document?",
+    "answer": "ARIES was published in 1992 by C. Mohan and colleagues at IBM.",
+    "source_passage": "The best-known recovery algorithm is ARIES, published in 1992 by C. Mohan and colleagues at IBM."
+  },
+  {
+    "question": "What is PostgreSQL's default database page size?",
+    "answer": "8 kilobytes.",
+    "source_passage": "PostgreSQL uses a default page size of 8 kilobytes, while MySQL's InnoDB uses 16 kilobytes by default."
+  },
+  {
+    "question": "Why can a large sequential scan make a basic least-recently-used buffer replacement strategy perform poorly?",
+    "answer": "The scan can displace useful cached pages, evicting them from the buffer pool; systems use alternatives such as clock sweep or scan-resistant policies.",
+    "source_passage": "Simple least recently used replacement can be ruined by a large sequential scan that flushes useful pages, so real systems use refinements such as clock sweep or scan-resistant variants."
+  },
+  {
+    "question": "Why do organisations commonly move historical analysis workloads away from the database that handles everyday customer transactions?",
+    "answer": "Large OLAP scans and aggregations can slow the operational database and affect customer-facing OLTP workloads, so data is copied to a separate warehouse.",
+    "source_passage": "Analytical systems, called OLAP systems for online analytical processing, run complex queries that scan and aggregate large portions of historical data to support decisions. Running heavy analytics directly on the operational database can slow down customers, so organisations usually copy data into a separate warehouse."
+  },
+  {
+    "question": "In a star schema, what is meant by the grain of the fact table, and how important is it in the design?",
+    "answer": "The grain is what one row of the fact table represents; the document calls it the first and most important design decision.",
+    "source_passage": "The grain of the fact table, meaning what one row represents, is the first and most important design decision."
+  },
+  {
+    "question": "What is the trade-off when a leader-follower database waits for followers to confirm a write before acknowledging it?",
+    "answer": "It reduces the risk of losing acknowledged writes, but increases latency and can block writes when a follower is unreachable.",
+    "source_passage": "Synchronous replication waits for followers to confirm before acknowledging a write, which avoids data loss but adds latency and blocks if a follower is unreachable."
+  },
+  {
+    "question": "How does hash-based sharding differ from range-based sharding in terms of key distribution and range queries?",
+    "answer": "Range partitioning preserves key order and supports range queries but can create hot spots; hash partitioning tends to distribute keys more evenly but loses ordering.",
+    "source_passage": "Range partitioning assigns contiguous ranges of the key to shards, which supports range queries but can create hot spots when recent keys receive most traffic. Hash partitioning spreads keys evenly by hashing them, at the cost of losing ordering."
+  },
+  {
+    "question": "What does eventual consistency promise about replicas if updates stop occurring?",
+    "answer": "If no new updates occur, replicas will eventually converge to the same value, although reads may temporarily return stale data.",
+    "source_passage": "Eventual consistency means that if no new updates are made, all replicas will eventually converge to the same value, though reads in the meantime may see old data."
+  },
+  {
+    "question": "What is the standard way to stop user-provided input from changing the meaning of an SQL statement?",
+    "answer": "Use parameterised queries/prepared statements, which separate SQL text from supplied values so input is treated as data rather than executable SQL.",
+    "source_passage": "The standard defence is to use parameterised queries, also called prepared statements, which send the query text and the values separately so that input can never be interpreted as code."
+  },
+  {
+    "question": "A database's table definitions remain unchanged, but the rows stored in those tables differ after a series of transactions. Which database concept describes the changing contents at a particular moment, as opposed to the relatively stable structural definition?",
+    "answer": "The instance. The schema describes the database structure, while the instance is the actual database content at a particular moment and changes as rows are inserted, updated, or deleted.",
+    "source_passage": "The schema is the description of the structure, such as the names of tables, columns and their types, and it changes rarely. The instance is the actual content of the database at a particular moment, which changes constantly as rows are inserted, updated and deleted."
+  },
+  {
+    "question": "A parent record is referenced by rows in another table. When deleting the parent, what are the possible policies the database designer can choose for those dependent rows?",
+    "answer": "The deletion can be rejected, dependent rows can also be deleted, their foreign keys can be set to NULL, or their foreign keys can be set to a default value.",
+    "source_passage": "When a referenced row is deleted, the designer can choose an action for the dependent rows: reject the deletion, delete the dependents too, set their foreign keys to null, or set them to a default value."
+  },
+  {
+    "question": "A transaction executes the same query twice using the same search condition. Between the two executions, another transaction inserts a row that matches that condition and commits. The second execution returns an additional row. What concurrency anomaly has occurred?",
+    "answer": "A phantom read. It occurs when a repeated query returns a different set of rows because another transaction inserted or deleted rows matching the query condition.",
+    "source_passage": "A phantom read occurs when a repeated query returns a different set of rows because another transaction inserted or deleted rows matching the condition."
+  },
+  {
+    "question": "A query selects only columns already present in an index, so the database can return the requested result without fetching the corresponding full table rows. What kind of index makes this possible?",
+    "answer": "A covering index. It includes every column needed by the query, allowing the database to answer using the index alone.",
+    "source_passage": "A covering index includes every column a query needs, which lets the database answer from the index alone."
+  },
+  {
+    "question": "A PostgreSQL query plan shows estimated row counts that differ substantially from the actual counts observed during execution. Which command can expose actual timings and row counts, and what is a common corrective action if the estimates are inaccurate?",
+    "answer": "EXPLAIN ANALYZE executes the query and reports actual timings and row counts. Refreshing table statistics with ANALYZE can often improve estimates and repair the plan.",
+    "source_passage": "Developers inspect plans with the EXPLAIN command, which shows the chosen operators and estimated costs, and EXPLAIN ANALYZE in PostgreSQL also executes the query and reports actual timings and row counts. A big gap between estimated and actual rows usually signals stale or insufficient statistics, correlated columns that the optimiser assumes are independent, or a condition it cannot estimate. Refreshing statistics with a command such as ANALYZE often repairs a plan without changing any query text."
+  },
+  {
+    "question": "Two transactions each hold a lock needed by the other, leaving both unable to continue. How does a database identify this situation structurally, and what does it typically do to resolve it?",
+    "answer": "It builds a wait-for graph, where an edge represents one transaction waiting for another. A cycle indicates a deadlock; the database resolves it by selecting a victim transaction, usually one that has done the least work, and aborting it.",
+    "source_passage": "Databases detect deadlocks by building a wait-for graph, in which an edge from one transaction to another means the first is waiting for the second, and a cycle in the graph signals a deadlock. The system resolves it by choosing a victim, usually the transaction that has done the least work, and aborting it."
+  },
+  {
+    "question": "A database permits dirty pages from uncommitted transactions to reach disk, but does not force modified pages to disk at commit time. Which two buffer-management policies describe this combination, and which recovery operations become necessary?",
+    "answer": "The policies are steal and no-force. Steal requires undo because uncommitted changes may have reached disk; no-force requires redo because committed changes may not yet have reached disk. The system therefore needs both undo and redo.",
+    "source_passage": "A steal policy lets the buffer manager write dirty pages of uncommitted transactions to disk, which requires undo, and a no-force policy does not require pages to be written at commit, which requires redo. Most high-performance systems choose steal and no-force and therefore need both."
+  },
+  {
+    "question": "Why does PostgreSQL sometimes store a large text or binary value outside the page containing the rest of its row, and what name does it give this mechanism?",
+    "answer": "Values that are too large to fit in a page can be stored out of line in separate structures. PostgreSQL calls this mechanism TOAST.",
+    "source_passage": "Variable-length values that do not fit in a page, such as large text or binary objects, are stored out of line in separate structures, and PostgreSQL calls this mechanism TOAST."
+  },
+  {
+    "question": "A data platform loads unprocessed source data into a cloud warehouse first and performs the transformations there, rather than cleaning and reshaping it before loading. What is this pipeline pattern called, and how does it differ from ETL?",
+    "answer": "It is ELT (extract, load, transform). Unlike ETL, which transforms data before loading it into the warehouse, ELT loads raw data first and transforms it inside the warehouse using its processing power.",
+    "source_passage": "Data is loaded by a process called ETL, for extract, transform and load, in which it is cleaned and reshaped before it enters the warehouse. A newer pattern, ELT, loads raw data first and transforms it inside the warehouse, taking advantage of its processing power."
+  },
+  {
+    "question": "In an LSM-tree-based write path, why can writes be fast even though reads may need to inspect multiple on-disk files, and what mechanism helps reduce the read overhead?",
+    "answer": "Writes first go to an in-memory table and a log, then are flushed as immutable sorted files. This converts random writes into sequential ones and supports high write rates. Reads may need to consult several files; Bloom filters help reduce that overhead.",
+    "source_passage": "Writes go first to an in-memory table and a log, and when the table fills it is flushed to disk as an immutable sorted file. Background compaction merges these files, removing overwritten and deleted entries. This design turns random writes into sequential ones, so it sustains high write rates, but reads may need to consult several files, which is mitigated by Bloom filters."
+  }
+]
