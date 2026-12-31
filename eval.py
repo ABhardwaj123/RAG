@@ -85,13 +85,21 @@ def first_relevant_rank(hits, question):
     return None
 
 
+#we give the question and the chunks to some retrieval strategy , based on its working its gives us best K results
+#then we check all the returned K chunks sequentially . If they overlap with the source passage by a threshold , it is considered as the first relevant chunk for that question
+#all the metrics work on the first relevant chunk that is retrieved
+
+
+
+
+#ranks has rank of first relevant chunk for each question
 def retrieval_metrics(ranks):
     #here total is number of questions evaluated
     total = len(ranks)
     return {    
         #hit@1 measures the proportion of questions for which the first retreived result was relevant
         "hit@1": sum(rank is not None and rank <= 1 for rank in ranks) / total,
-        #proportion of questions which have at least one relevant chunk within the first three retrieved results
+        #proportion of questions which have at one relevant chunk within the first three retrieved results
         "hit@3": sum(rank is not None and rank <= 3 for rank in ranks) / total,
         "hit@5": sum(rank is not None and rank <= 5 for rank in ranks) / total,
 
@@ -106,6 +114,8 @@ def run_sweep(text , questions , configs):
 
     RESULTS_DIR.mkdir(exist_ok=True)
     output_path = RESULTS_DIR / "retrieval_results.csv"
+
+    #tuple which we dont try to identify
     retrievers = ("dense" , "bm25" , "hybrid" , "hybrid+rerank")
     n = len(questions)
 
@@ -114,6 +124,8 @@ def run_sweep(text , questions , configs):
         "chunking_config", "retriever", "num_chunks", "avg_chunk_words",
         "hit@1", "hit@3", "hit@5", "mrr", "latency_ms_per_question",
     ]
+
+    #to store which strategy failed to get which question number
     failures = {}
 
     print(
@@ -135,11 +147,20 @@ def run_sweep(text , questions , configs):
                 raise ValueError(f"Unknown config '{config_name}'. Choose from {list(CONFIGS)}")
 
             chunker , kwargs = CONFIGS[config_name]
+
+            # **kwargs contains arguments like chunk-size
             chunks = chunker(text , **kwargs)
+
+            #storing in vector database
             index = build_index(chunks , config_name)
+
+            #building bm25 index(keyword matching)
             bm25_index = build_bm25(chunks)
+
+            #total number of words / number of chunks gives average chunk size
             average_words = sum(len(chunk["text"].split()) for chunk in chunks) / len(chunks)
 
+            #say "dense": [1,3,None] that means 3 questions have been evaluated by dense scheme and 1 means first relevant chunk was at rank 1 , 3 means first relevant chunk was at rank 3
             ranks = {name: [] for name in retrievers}
 
             elapsed_ms = {"dense": 0.0, "bm25": 0.0, "hybrid": 0.0, "rerank": 0.0}
@@ -171,6 +192,7 @@ def run_sweep(text , questions , configs):
                 ranks["hybrid+rerank"].append(first_relevant_rank(reranked_hits, question))
 
             latency = {
+                #total time by number of questions
                 "dense": elapsed_ms["dense"] / n,
                 "bm25": elapsed_ms["bm25"] / n,
                 "hybrid": elapsed_ms["hybrid"] / n,
@@ -178,7 +200,10 @@ def run_sweep(text , questions , configs):
             }
 
             for retriever in retrievers:
+
+                #getting hit@K and MRR
                 metrics = retrieval_metrics(ranks[retriever])
+
                 writer.writerow({
                     "chunking_config": config_name,
                     "retriever": retriever,
@@ -192,6 +217,8 @@ def run_sweep(text , questions , configs):
                     f"{metrics['hit@1']:>8.3f}{metrics['hit@3']:>8.3f}{metrics['hit@5']:>8.3f}"
                     f"{metrics['mrr']:>8.3f}{latency[retriever]:>9.1f}"
                 )
+
+                #i+1 to account for 0 based indexing
                 failures[f"{config_name}/{retriever}"] = [
                     i + 1 for i, rank in enumerate(ranks[retriever]) if rank is None
                 ]
@@ -202,6 +229,7 @@ def run_sweep(text , questions , configs):
     return failures
 
 
+#check if the LLM generates a correct answer and cite appropriate source 
 def check_answers(text, questions, config_name):
     RESULTS_DIR.mkdir(exist_ok=True)
     answer_path = RESULTS_DIR / "answer_results.csv"
@@ -276,17 +304,25 @@ def main():
         text = normalise(file.read())
     questions = load_questions(QUESTIONS_PATH, text)
     print(f"{len(questions)} questions loaded, all gold passages found.")
+
+    #.0% converts a decimal number into a percentage with 0 decimal places
     print(f"A chunk counts as relevant if it covers at least {GOLD_PASSAGE_COVERAGE:.0%} of the gold passage.\n")
 
+    #sweep is used to evaluate retrieval performance
     if mode == "sweep":
+
+        #if additional configs are provided then fine else use SWEEP_CONFIGS
         configs = sys.argv[2:] or SWEEP_CONFIGS
         failures = run_sweep(text, questions, configs)
         print("\nQuestions with no relevant result in the top 5 (question numbers):")
         for name, numbers in failures.items():
             if numbers:
+                #:28 reserves minimum width of 28 characters
                 print(f"  {name:28}{numbers}")
 
+    #evaluates actual answers generated by 
     elif mode == "answers":
+        #using default config if nothing is provided
         config_name = sys.argv[2] if len(sys.argv) > 2 else DEFAULT_CONFIG
         if config_name not in CONFIGS:
             raise SystemExit(f"Unknown config '{config_name}'. Choose from {list(CONFIGS)}")
